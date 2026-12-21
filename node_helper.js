@@ -1,9 +1,9 @@
 const NodeHelper = require("node_helper");
 const Log = require("logger");
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
-const https = require("https");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const https = require("node:https");
 
 const AUTHORIZATION_URL = "https://auth.domestic.miele-iot.com/partner/realms/mcs/protocol/openid-connect/auth";
 const TOKEN_URL = "https://auth.domestic.miele-iot.com/partner/realms/mcs/protocol/openid-connect/token";
@@ -126,7 +126,7 @@ module.exports = NodeHelper.create({
 
             try {
                 await fs.promises.mkdir(dirPath, { recursive: true });
-            } catch (error) {
+            } catch {
                 continue;
             }
 
@@ -134,7 +134,7 @@ module.exports = NodeHelper.create({
                 try {
                     await fs.promises.access(filePath, fs.constants.R_OK | fs.constants.W_OK);
                     return filePath;
-                } catch (error) {
+                } catch {
                     continue;
                 }
             }
@@ -142,7 +142,7 @@ module.exports = NodeHelper.create({
             try {
                 await fs.promises.access(dirPath, fs.constants.W_OK);
                 return filePath;
-            } catch (error) {
+            } catch {
                 continue;
             }
         }
@@ -313,7 +313,7 @@ module.exports = NodeHelper.create({
 
                     try {
                         parsed = responseData ? JSON.parse(responseData) : {};
-                    } catch (error) {
+                    } catch {
                         reject(new Error("Miele API returned invalid JSON"));
                         return;
                     }
@@ -738,7 +738,7 @@ module.exports = NodeHelper.create({
                     let parsed;
                     try {
                         parsed = responseData ? JSON.parse(responseData) : {};
-                    } catch (error) {
+                    } catch {
                         reject(new Error("Token endpoint returned invalid JSON"));
                         return;
                     }

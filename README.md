@@ -1,6 +1,6 @@
 # MMM-MieleAtHome
 
-This is a module for [MagicMirror2](https://github.com/MichMich/MagicMirror/).
+This is a module for [MagicMirror²](https://github.com/MagicMirrorOrg/MagicMirror).
 
 The module displays your Miele at Home appliances including live status, capabilities-aware details, and modern device cards with icons.
 
@@ -26,38 +26,34 @@ SSH to your MagicMirror host and run:
 ```bash
 cd ~/MagicMirror/modules
 git clone https://github.com/SAR71/MMM-MieleAtHome
-cd MMM-MieleAtHome
-npm install
 ```
 
-## Using the module
+The module has no runtime dependencies, so `npm install` is not needed.
+
+## Configuration
 
 Add the module to the modules array in `config/config.js`:
 
 ```js
-let config = {
-  modules: [
-    {
-      module: "MMM-MieleAtHome",
-      position: "top_left",
-      config: {
-        authMode: "legacy", // "authorization_code" or "legacy"
-        userName: "",
-        password: "",
-        client_ID: "",
-        client_Secret: "",
-        tokenFile: "/opt/magic_mirror/config/MMM-MieleAtHome-token.json",
-        language: "de",
-        debug: false,
-        capabilityDebug: false,
-        updateFrequency: 60000
-      }
-    }
-  ]
-};
+{
+  module: "MMM-MieleAtHome",
+  position: "top_left",
+  config: {
+    authMode: "legacy", // "authorization_code" or "legacy"
+    userName: "",
+    password: "",
+    client_ID: "",
+    client_Secret: "",
+    tokenFile: "/opt/magic_mirror/config/MMM-MieleAtHome-token.json",
+    language: "de",
+    debug: false,
+    capabilityDebug: false,
+    updateFrequency: 60000
+  }
+},
 ```
 
-## Configuration options
+### Configuration options
 
 | Option | Default | Description |
 |---|---:|---|
@@ -180,7 +176,7 @@ Examples:
     debug: false,
     capabilityDebug: false
   }
-}
+},
 ```
 
 ### Authorization code flow
@@ -197,7 +193,7 @@ Examples:
     oauthScopes: ["openid", "mcs_thirdparty_read"],
     tokenFile: "/opt/magic_mirror/config/MMM-MieleAtHome-token.json"
   }
-}
+},
 ```
 
 ## Updating
@@ -210,6 +206,21 @@ git pull
 ```
 
 If local changes exist, review them first with `git status`.
+
+## Developer commands
+
+Run `npm install` once to install the linter, then:
+
+- `node --run lint` checks the code with ESLint.
+- `node --run lint:fix` fixes automatically fixable problems.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[MIT](LICENSE)
 
 ## Screenshots
 

@@ -1,0 +1,33 @@
+{
+  "name": "mmm-mieleathome",
+  "version": "1.0.0",
+  "description": "MagicMirror² module that displays the status of your Miele@home appliances.",
+  "keywords": [
+    "MagicMirror",
+    "MagicMirror²",
+    "Miele",
+    "Miele@home",
+    "smart home"
+  ],
+  "homepage": "https://github.com/SAR71/MMM-MieleAtHome#readme",
+  "bugs": {
+    "url": "https://github.com/SAR71/MMM-MieleAtHome/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SAR71/MMM-MieleAtHome.git"
+  },
+  "license": "MIT",
+  "author": "ViDiBi",
+  "type": "commonjs",
+  "main": "MMM-MieleAtHome.js",
+  "scripts": {
+    "lint": "eslint",
+    "lint:fix": "eslint --fix"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
+  }
+}

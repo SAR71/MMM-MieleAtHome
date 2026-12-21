@@ -101,6 +101,12 @@
   background: rgba(36, 143, 85, 0.2);
 }
 
+.MMM-MieleAtHome .deviceStatusPill.status-paused {
+  color: #ffd9a1;
+  border-color: rgba(255, 166, 0, 0.4);
+  background: rgba(255, 166, 0, 0.2);
+}
+
 .MMM-MieleAtHome .deviceStatusPill.status-idle {
   color: #d6dee5;
   border-color: rgba(214, 222, 229, 0.32);

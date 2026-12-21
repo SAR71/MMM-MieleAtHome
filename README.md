@@ -213,6 +213,7 @@ Run `npm install` once to install the linter, then:
 
 - `node --run lint` checks the code with ESLint.
 - `node --run lint:fix` fixes automatically fixable problems.
+- `node --run test` runs the tests.
 
 ## Changelog
 

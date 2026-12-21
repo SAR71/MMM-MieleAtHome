@@ -20,6 +20,18 @@ const CAPABILITY_TYPES = {
     signalDoor: new Set([1, 2, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21])
 };
 
+// Values of state.status.value_raw. They do not depend on the API language.
+const STATUS_OFF = new Set([1, 10, 255]); // off, idle, not connected
+const STATUS_RUNNING = new Set([5, 13, 14, 15, 146, 147]); // in use, super cooling/freezing/heating, auto cleaning
+const STATUS_PAUSED = 6;
+const STATUS_FAILURE = 8;
+
+const SECRET_CONFIG_KEYS = ["userName", "password", "client_ID", "client_Secret", "authorizationCode"];
+const REQUEST_TIMEOUT_MS = 30 * 1000;
+const AUTH_RETRY_MIN_MS = 30 * 1000;
+const AUTH_RETRY_MAX_MS = 10 * 60 * 1000;
+const FORCED_RENEWAL_COOLDOWN_MS = 5 * 60 * 1000;
+
 module.exports = NodeHelper.create({
     requiresVersion: "2.1.0",
 
@@ -33,11 +45,16 @@ module.exports = NodeHelper.create({
         this.tokenFile = path.join(__dirname, "mieletoken.json");
         this.tokenData = null;
         this.pollTimer = null;
+        this.authRetryTimer = null;
+        this.authRetryDelay = AUTH_RETRY_MIN_MS;
+        this.renewalPromise = null;
+        this.lastForcedRenewal = 0;
         this.availableTypeIcons = this.loadAvailableTypeIcons();
     },
 
     stop: function () {
         this.stopDevicePolling();
+        this.clearAuthRetry();
     },
 
     socketNotificationReceived: function (notification, payload) {
@@ -45,7 +62,7 @@ module.exports = NodeHelper.create({
         switch (notification) {
             case "SET_CONFIG":
                 this.config = payload;
-                this.debugLog(this.name + " config set to: " + JSON.stringify(this.config));
+                this.debugLog(this.name + " config set to: " + JSON.stringify(this.redactConfig(this.config)));
                 this.initializeAuth();
                 break;
             case "EXCHANGE_AUTH_CODE":
@@ -57,23 +74,68 @@ module.exports = NodeHelper.create({
         }
     },
 
+    redactConfig: function (config) {
+        const redacted = { ...config };
+        for (const key of SECRET_CONFIG_KEYS) {
+            if (redacted[key]) {
+                redacted[key] = "***";
+            }
+        }
+        return redacted;
+    },
+
     initializeAuth: async function () {
+        this.clearAuthRetry();
+
         try {
             this.validateConfig();
             this.tokenFile = await this.selectTokenFilePath();
             Log.log(this.name + " using token file: " + this.tokenFile);
 
-            if (this.isLegacyAuthMode()) {
-                await this.initializeLegacyAuth();
-                return;
+            const tokenFromFile = await this.readTokenFile();
+            if (this.isTokenValid(tokenFromFile)) {
+                this.tokenData = tokenFromFile;
+            } else {
+                await this.renewToken(tokenFromFile && tokenFromFile.refresh_token);
             }
 
-            await this.initializeOAuthAuth();
+            this.authRetryDelay = AUTH_RETRY_MIN_MS;
+            this.handleTokenReady();
         } catch (error) {
-            Log.error(this.name + " auth initialization failed: " + error.message);
-            this.sendSocketNotification("MIELE_AUTH_ERROR", {
+            this.handleAuthFailure(error);
+            if (error.isTemporary) {
+                this.scheduleAuthRetry();
+            }
+        }
+    },
+
+    handleAuthFailure: function (error) {
+        if (error.authorizationUrl) {
+            Log.log(this.name + " authorization required. Login URL: " + error.authorizationUrl);
+            this.sendSocketNotification("MIELE_AUTH_REQUIRED", {
+                authorizationUrl: error.authorizationUrl,
                 message: error.message
             });
+            return;
+        }
+
+        Log.error(this.name + " authentication failed: " + error.message);
+        this.sendSocketNotification("MIELE_AUTH_ERROR", {
+            message: error.message
+        });
+    },
+
+    scheduleAuthRetry: function () {
+        this.clearAuthRetry();
+        this.debugLog(this.name + " retrying authentication in " + (this.authRetryDelay / 1000) + " s");
+        this.authRetryTimer = setTimeout(() => this.initializeAuth(), this.authRetryDelay);
+        this.authRetryDelay = Math.min(this.authRetryDelay * 2, AUTH_RETRY_MAX_MS);
+    },
+
+    clearAuthRetry: function () {
+        if (this.authRetryTimer) {
+            clearTimeout(this.authRetryTimer);
+            this.authRetryTimer = null;
         }
     },
 
@@ -154,56 +216,60 @@ module.exports = NodeHelper.create({
         await fs.promises.writeFile(targetPath, JSON.stringify(data, null, 2) + "\n", "utf8");
     },
 
-    initializeOAuthAuth: async function () {
-        const tokenFromFile = await this.readTokenFile();
+    // Concurrent callers share one renewal, because a refresh token may only be usable once.
+    renewToken: function (refreshToken) {
+        if (!this.renewalPromise) {
+            this.renewalPromise = this.requestNewToken(refreshToken).finally(() => {
+                this.renewalPromise = null;
+            });
+        }
+        return this.renewalPromise;
+    },
 
-        if (this.isTokenValid(tokenFromFile)) {
-            this.tokenData = tokenFromFile;
-            this.handleTokenReady();
-            return;
+    // Tries the refresh token first and falls back to a new login if Miele rejects it.
+    requestNewToken: async function (refreshToken) {
+        const legacy = this.isLegacyAuthMode();
+
+        if (refreshToken) {
+            try {
+                const refreshed = legacy
+                    ? await this.refreshLegacyAccessToken(refreshToken)
+                    : await this.refreshAccessToken(refreshToken);
+                // Keep the current refresh token if the response does not contain a new one.
+                this.tokenData = await this.saveToken({ refresh_token: refreshToken, ...refreshed }, legacy ? "legacy_refresh_token" : "refresh_token");
+                return;
+            } catch (error) {
+                if (!error.isRejected) {
+                    throw error;
+                }
+                Log.log(this.name + " refresh token was rejected, logging in again: " + error.message);
+            }
         }
 
-        if (tokenFromFile && tokenFromFile.refresh_token) {
-            const refreshed = await this.refreshAccessToken(tokenFromFile.refresh_token);
-            this.tokenData = await this.saveToken(refreshed, "refresh_token");
-            this.handleTokenReady();
+        if (legacy) {
+            const token = await this.requestLegacyPasswordToken();
+            this.tokenData = await this.saveToken(token, "legacy_password");
             return;
         }
 
         if (this.config.authorizationCode) {
-            const exchanged = await this.exchangeAuthorizationCode(this.config.authorizationCode);
-            this.tokenData = await this.saveToken(exchanged, "authorization_code");
-            this.handleTokenReady();
-            return;
+            try {
+                const exchanged = await this.exchangeAuthorizationCode(this.config.authorizationCode);
+                this.tokenData = await this.saveToken(exchanged, "authorization_code");
+                return;
+            } catch (error) {
+                if (!error.isRejected) {
+                    throw error;
+                }
+                // An authorization code works only once, so an old one in the config is expected to fail.
+                Log.log(this.name + " authorization code was rejected: " + error.message);
+            }
         }
 
-        const authorizationUrl = this.buildAuthorizationUrl();
-        Log.log(this.name + " authorization required. Login URL: " + authorizationUrl);
-        this.sendSocketNotification("MIELE_AUTH_REQUIRED", {
-            authorizationUrl: authorizationUrl,
-            message: "Open login URL, authorize, and set authorizationCode in config."
-        });
-    },
-
-    initializeLegacyAuth: async function () {
-        const tokenFromFile = await this.readTokenFile();
-
-        if (this.isTokenValid(tokenFromFile)) {
-            this.tokenData = tokenFromFile;
-            this.handleTokenReady();
-            return;
-        }
-
-        if (tokenFromFile && tokenFromFile.refresh_token) {
-            const refreshed = await this.refreshLegacyAccessToken(tokenFromFile.refresh_token);
-            this.tokenData = await this.saveToken(refreshed, "legacy_refresh_token");
-            this.handleTokenReady();
-            return;
-        }
-
-        const token = await this.requestLegacyPasswordToken();
-        this.tokenData = await this.saveToken(token, "legacy_password");
-        this.handleTokenReady();
+        const loginRequired = new Error("Open login URL, authorize, and set authorizationCode in config.");
+        loginRequired.isRejected = true;
+        loginRequired.authorizationUrl = this.buildAuthorizationUrl();
+        throw loginRequired;
     },
 
     handleTokenReady: function () {
@@ -246,6 +312,13 @@ module.exports = NodeHelper.create({
                 updatedAt: Date.now()
             });
         } catch (error) {
+            if (error.isRejected) {
+                // Repeating a rejected login on every poll could lock the account.
+                this.stopDevicePolling();
+                this.handleAuthFailure(error);
+                return;
+            }
+
             Log.error(this.name + " device update failed: " + error.message);
             this.sendSocketNotification("MIELE_DEVICES_ERROR", {
                 message: error.message
@@ -255,19 +328,9 @@ module.exports = NodeHelper.create({
     },
 
     ensureValidAccessToken: async function () {
-        if (this.isTokenValid(this.tokenData)) {
-            return;
+        if (!this.isTokenValid(this.tokenData)) {
+            await this.renewToken(this.tokenData && this.tokenData.refresh_token);
         }
-
-        if (!this.tokenData || !this.tokenData.refresh_token) {
-            throw new Error("No valid access token available");
-        }
-
-        const refreshed = this.isLegacyAuthMode()
-            ? await this.refreshLegacyAccessToken(this.tokenData.refresh_token)
-            : await this.refreshAccessToken(this.tokenData.refresh_token);
-
-        this.tokenData = await this.saveToken(refreshed, this.isLegacyAuthMode() ? "legacy_refresh_token" : "refresh_token");
     },
 
     getDevices: async function () {
@@ -275,14 +338,24 @@ module.exports = NodeHelper.create({
         const url = new URL(DEVICES_URL);
         url.searchParams.set("language", language);
 
+        const usedToken = this.tokenData.access_token;
+
         try {
-            return await this.getJson(url.toString(), this.tokenData.access_token);
+            return await this.getJson(url.toString(), usedToken);
         } catch (error) {
             if (error.statusCode !== 401) {
                 throw error;
             }
 
-            await this.ensureValidAccessToken();
+            // Miele rejected the token before it expired. Another request may have renewed it already.
+            if (this.tokenData.access_token === usedToken) {
+                if (Date.now() - this.lastForcedRenewal < FORCED_RENEWAL_COOLDOWN_MS) {
+                    throw error;
+                }
+                this.lastForcedRenewal = Date.now();
+                await this.renewToken(this.tokenData.refresh_token);
+            }
+
             return this.getJson(url.toString(), this.tokenData.access_token);
         }
     },
@@ -331,6 +404,7 @@ module.exports = NodeHelper.create({
             });
 
             req.on("error", (error) => reject(error));
+            req.setTimeout(REQUEST_TIMEOUT_MS, () => req.destroy(new Error("Miele did not answer in time")));
             req.end();
         });
     },
@@ -363,8 +437,9 @@ module.exports = NodeHelper.create({
             const doorOpen = supportsSignalDoor ? this.extractDoorOpen(state.doorState, doorLabel) : null;
             const hasFailure = supportsSignalFailure ? this.readStateFlag(state, ["signalFailure", "error", "failure"]) : false;
             const hasInfo = supportsSignalInfo ? this.readStateFlag(state, ["signalInfo", "info"]) : false;
-            const isOn = this.isDeviceOn(statusText || "");
-            const statusClass = this.statusClassFromText(statusText || "", hasFailure, isOn);
+            const statusRaw = this.readValueRaw(state.status);
+            const isOn = this.isDeviceOn(statusRaw, statusText);
+            const statusClass = this.resolveStatusClass(statusRaw, statusText, hasFailure, isOn);
 
             return {
                 id: deviceId,
@@ -568,12 +643,17 @@ module.exports = NodeHelper.create({
         return null;
     },
 
-    isDeviceOn: function (statusText) {
-        const value = String(statusText || "").toLowerCase();
-        if (value.includes("aus") || value.includes("off") || value.includes("idle") || value.includes("bereit")) {
-            return false;
+    isDeviceOn: function (statusRaw, statusText) {
+        if (statusRaw !== null) {
+            return !STATUS_OFF.has(Number(statusRaw));
         }
-        return true;
+
+        return !this.isOffText(statusText);
+    },
+
+    // Fallback without a status code. Matches whole words, because "Pause" contains "aus".
+    isOffText: function (statusText) {
+        return /\b(aus|ausgeschaltet|off|idle|bereit)\b/i.test(String(statusText || ""));
     },
 
     localizedValue: function (value) {
@@ -628,30 +708,40 @@ module.exports = NodeHelper.create({
         return String(hours).padStart(2, "0") + ":" + String(minutes).padStart(2, "0");
     },
 
-    statusClassFromText: function (statusText, hasFailure, isOn) {
+    resolveStatusClass: function (statusRaw, statusText, hasFailure, isOn) {
         if (hasFailure) {
             return "error";
         }
 
+        if (statusRaw !== null) {
+            const code = Number(statusRaw);
+            if (code === STATUS_FAILURE) {
+                return "error";
+            }
+            if (code === STATUS_PAUSED) {
+                return "paused";
+            }
+            if (STATUS_RUNNING.has(code)) {
+                return "running";
+            }
+            return isOn ? "unknown" : "idle";
+        }
+
         const value = String(statusText || "").toLowerCase();
 
-        if (value.includes("running") || value.includes("laeuft") || value.includes("läuft") || value.includes("aktiv")) {
+        if (value.includes("paus")) {
+            return "paused";
+        }
+
+        if (["running", "in use", "in betrieb", "laeuft", "läuft", "aktiv"].some((text) => value.includes(text))) {
             return "running";
         }
 
-        if (value.includes("aus") || value.includes("off") || value.includes("idle") || value.includes("bereit")) {
-            return "idle";
-        }
-
-        if (value.includes("fehler") || value.includes("error") || value.includes("störung") || value.includes("stoerung")) {
+        if (["fehler", "error", "failure", "störung", "stoerung"].some((text) => value.includes(text))) {
             return "error";
         }
 
-        if (isOn === false) {
-            return "idle";
-        }
-
-        return "unknown";
+        return isOn ? "unknown" : "idle";
     },
 
     buildAuthorizationUrl: function () {
@@ -711,6 +801,12 @@ module.exports = NodeHelper.create({
         });
     },
 
+    temporaryError: function (message) {
+        const error = new Error(message);
+        error.isTemporary = true;
+        return error;
+    },
+
     postForm: function (url, formBody) {
         return new Promise((resolve, reject) => {
             const body = new URLSearchParams(formBody).toString();
@@ -739,7 +835,7 @@ module.exports = NodeHelper.create({
                     try {
                         parsed = responseData ? JSON.parse(responseData) : {};
                     } catch {
-                        reject(new Error("Token endpoint returned invalid JSON"));
+                        reject(this.temporaryError("Token endpoint returned invalid JSON"));
                         return;
                     }
 
@@ -749,11 +845,17 @@ module.exports = NodeHelper.create({
                     }
 
                     const errorMessage = parsed.error_description || parsed.error || ("HTTP " + res.statusCode);
-                    reject(new Error("Token request failed: " + errorMessage));
+                    const err = new Error("Token request failed: " + errorMessage);
+                    err.statusCode = res.statusCode;
+                    // 4xx means that Miele refused the credentials, except for timeouts and rate limits.
+                    err.isRejected = res.statusCode >= 400 && res.statusCode < 500 && res.statusCode !== 408 && res.statusCode !== 429;
+                    err.isTemporary = !err.isRejected;
+                    reject(err);
                 });
             });
 
-            req.on("error", (error) => reject(error));
+            req.on("error", (error) => reject(this.temporaryError(error.message)));
+            req.setTimeout(REQUEST_TIMEOUT_MS, () => req.destroy(new Error("Miele did not answer in time")));
             req.write(body);
             req.end();
         });

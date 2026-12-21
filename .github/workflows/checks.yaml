@@ -1,4 +1,4 @@
-name: Lint
+name: Checks
 on:
   push:
     branches: [master]
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  lint:
+  checks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -24,3 +24,5 @@ jobs:
         run: npm ci
       - name: Check linting
         run: node --run lint
+      - name: Run tests
+        run: node --run test

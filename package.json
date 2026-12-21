@@ -23,7 +23,8 @@
   "main": "MMM-MieleAtHome.js",
   "scripts": {
     "lint": "eslint",
-    "lint:fix": "eslint --fix"
+    "lint:fix": "eslint --fix",
+    "test": "node --test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

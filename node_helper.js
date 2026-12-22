@@ -19,6 +19,7 @@ const CAPABILITY_TYPES = {
     signalFailure: new Set([1, 2, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 27, 31, 32, 33, 34, 45, 67, 68, 74]),
     signalDoor: new Set([1, 2, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21])
 };
+const DOOR_BADGE_DISABLED_TYPES = new Set([18, 27]);
 
 module.exports = NodeHelper.create({
     requiresVersion: "2.1.0",
@@ -240,6 +241,11 @@ module.exports = NodeHelper.create({
         try {
             await this.ensureValidAccessToken();
             const response = await this.getDevices();
+
+            if (this.config && this.config.debug) {
+                this.debugLog(this.name + " raw API payload: " + this.safeStringify(response));
+            }
+
             const devices = this.normalizeDevices(response);
             this.sendSocketNotification("MIELE_DEVICES_UPDATE", {
                 devices: devices,
@@ -335,6 +341,14 @@ module.exports = NodeHelper.create({
         });
     },
 
+    safeStringify: function (value) {
+        try {
+            return JSON.stringify(value, null, 2);
+        } catch (error) {
+            return "[unserializable payload: " + error.message + "]";
+        }
+    },
+
     normalizeDevices: function (apiData) {
         const devicesObj = apiData && typeof apiData === "object" ? apiData : {};
 
@@ -348,31 +362,56 @@ module.exports = NodeHelper.create({
             const supportsRemainingTime = this.supportsCapability(typeRaw, "remainingTime", state, "remainingTime");
             const supportsElapsedTime = this.supportsCapability(typeRaw, "elapsedTime", state, "elapsedTime");
             const supportsTargetTemperature = this.supportsCapability(typeRaw, "targetTemperature", state, "targetTemperature");
-            const supportsSignalDoor = this.supportsCapability(typeRaw, "signalDoor", state, "signalDoor");
+            let supportsSignalDoor = this.supportsCapability(typeRaw, "signalDoor", state, "signalDoor") || state.doorState !== undefined;
             const supportsSignalInfo = this.supportsCapability(typeRaw, "signalInfo", state, "signalInfo");
             const supportsSignalFailure = this.supportsCapability(typeRaw, "signalFailure", state, "signalFailure");
 
-            const statusText = supportsStatus ? this.localizedValue(state.status && state.status.value_localized) : "";
-            const programText = supportsProgramPhase ? this.localizedValue(state.programPhase && state.programPhase.value_localized) : "";
-            const targetTemp = supportsTargetTemperature ? this.extractTemperature(state.targetTemperature) : "";
-            const remainingTime = supportsRemainingTime ? this.formatRemainingTime(state.remainingTime) : "";
+            if (this.shouldHideDoorIndicator(typeRaw)) {
+                supportsSignalDoor = false;
+            }
+
+            const statusRaw = this.extractRawNumber(state.status);
+            const statusText = supportsStatus ? this.sanitizeDisplayText(this.localizedValue(state.status && state.status.value_localized), "") : "";
+            const programText = supportsProgramPhase ? this.sanitizeDisplayText(this.localizedValue(state.programPhase && state.programPhase.value_localized), "") : "";
+            const targetTemp = supportsTargetTemperature ? this.sanitizeDisplayText(this.extractTemperature(state.targetTemperature), "") : "";
+            const remainingTime = supportsRemainingTime ? this.sanitizeDisplayText(this.formatRemainingTime(state.remainingTime), "") : "";
             const elapsedMinutes = supportsElapsedTime ? this.durationArrayToMinutes(state.elapsedTime) : null;
             const remainingMinutes = supportsRemainingTime ? this.durationArrayToMinutes(state.remainingTime) : null;
             const progressPercent = this.calculateProgressPercent(elapsedMinutes, remainingMinutes);
-            const doorLabel = supportsSignalDoor ? this.localizedValue(state.doorState && state.doorState.value_localized) : "";
-            const doorOpen = supportsSignalDoor ? this.extractDoorOpen(state.doorState, doorLabel) : null;
+            const doorState = state.doorState !== undefined ? state.doorState : state.signalDoor;
+            const doorLabel = supportsSignalDoor ? this.sanitizeDisplayText(this.localizedValue(doorState && doorState.value_localized), "") : "";
+            const doorOpen = supportsSignalDoor ? this.extractDoorOpen(doorState, doorLabel) : null;
             const hasFailure = supportsSignalFailure ? this.readStateFlag(state, ["signalFailure", "error", "failure"]) : false;
             const hasInfo = supportsSignalInfo ? this.readStateFlag(state, ["signalInfo", "info"]) : false;
-            const isOn = this.isDeviceOn(statusText || "");
-            const statusClass = this.statusClassFromText(statusText || "", hasFailure, isOn);
+            const isOn = this.isDeviceOn(statusText || "", statusRaw, typeRaw);
+            const statusClass = this.statusClassFromText(statusText || "", hasFailure, isOn, statusRaw);
+            const isActive = this.isDeviceActive(statusText || "", programText || "", remainingMinutes, statusRaw);
+            const isProgramFinished = this.isProgramFinished(programText || "");
+            const safeType = this.sanitizeDisplayText(ident.type && ident.type.value_localized ? this.localizedValue(ident.type.value_localized) : "", "");
+            const safeName = this.sanitizeDisplayText(ident.deviceName, "") || safeType || deviceId;
+
+            if (this.config && this.config.debug && Number(typeRaw) === 27) {
+                this.debugLog(this.name + " cooktop state keys (" + safeName + "): " + Object.keys(state).join(", "));
+                this.debugLog(this.name + " cooktop plateStep (" + safeName + "): " + this.safeStringify(state.plateStep));
+                this.debugLog(this.name + " cooktop timers (" + safeName + "): " + this.safeStringify(state.timers || state.timer || state.zoneTimers || state.cookingZoneTimers));
+            }
+
+            const detailBadges = this.buildDetailBadges({
+                typeRaw: typeRaw,
+                state: state,
+                remainingTime: remainingTime,
+                targetTemperature: targetTemp,
+                isCoolingDevice: this.isCoolingDeviceType(typeRaw)
+            });
 
             return {
                 id: deviceId,
-                name: ident.deviceName || (ident.type && ident.type.value_localized && this.localizedValue(ident.type.value_localized)) || deviceId,
-                type: ident.type && ident.type.value_localized ? this.localizedValue(ident.type.value_localized) : "",
+                name: safeName,
+                type: safeType,
                 typeRaw: typeRaw,
                 iconPath: this.resolveDeviceIconPath(typeRaw),
                 status: statusText || "Unbekannt",
+                statusRaw: statusRaw,
                 programPhase: programText || "",
                 targetTemperature: targetTemp,
                 remainingTime: remainingTime,
@@ -384,6 +423,9 @@ module.exports = NodeHelper.create({
                 hasFailure: hasFailure,
                 hasInfo: hasInfo,
                 isOn: isOn,
+                isActive: isActive,
+                isProgramFinished: isProgramFinished,
+                detailBadges: detailBadges,
                 supports: {
                     status: supportsStatus,
                     programPhase: supportsProgramPhase,
@@ -404,6 +446,529 @@ module.exports = NodeHelper.create({
             return mieleValue.value_raw;
         }
         return null;
+    },
+
+    extractRawNumber: function (mieleValue) {
+        const raw = this.readValueRaw(mieleValue);
+        const parsed = Number(raw);
+
+        if (Number.isNaN(parsed)) {
+            return null;
+        }
+
+        return parsed;
+    },
+
+    sanitizeDisplayText: function (value, fallbackValue) {
+        const fallback = fallbackValue !== undefined ? fallbackValue : "";
+
+        if (value === undefined || value === null) {
+            return fallback;
+        }
+
+        const text = String(value).trim();
+        const normalized = text.toLowerCase();
+
+        if (!text || normalized === "undefined" || normalized === "null" || normalized === "nan") {
+            return fallback;
+        }
+
+        return text;
+    },
+
+    isCoolingDeviceType: function (typeRaw) {
+        const coolingTypes = new Set([20, 21, 23, 68]);
+        const typeNumber = Number(typeRaw);
+
+        if (Number.isNaN(typeNumber)) {
+            return false;
+        }
+
+        return coolingTypes.has(typeNumber);
+    },
+
+    shouldHideDoorIndicator: function (typeRaw) {
+        const typeNumber = Number(typeRaw);
+
+        if (Number.isNaN(typeNumber)) {
+            return false;
+        }
+
+        return DOOR_BADGE_DISABLED_TYPES.has(typeNumber);
+    },
+
+    isCooktopType: function (typeRaw) {
+        return Number(typeRaw) === 27;
+    },
+
+    isOvenLikeType: function (typeRaw) {
+        const ovenLikeTypes = new Set([1, 2, 7, 12, 13, 14, 15, 16, 17, 19, 31, 32, 33, 34]);
+        const typeNumber = Number(typeRaw);
+
+        if (Number.isNaN(typeNumber)) {
+            return false;
+        }
+
+        return ovenLikeTypes.has(typeNumber);
+    },
+
+    buildDetailBadges: function (params) {
+        const state = params && params.state ? params.state : {};
+        const remainingTime = this.sanitizeDisplayText(params && params.remainingTime ? params.remainingTime : "", "");
+        const isCoolingDevice = !!(params && params.isCoolingDevice);
+        const showIstSollLabels = this.isOvenLikeType(params && params.typeRaw);
+        const badges = [];
+
+        if (remainingTime) {
+            badges.push("Rest " + remainingTime);
+        }
+
+        if (this.isCooktopType(params && params.typeRaw)) {
+            const cooktopBadges = this.extractCooktopDetailBadges(state);
+            for (const badge of cooktopBadges) {
+                badges.push(badge);
+            }
+        }
+
+        const temperatureEntries = this.extractTemperatureEntries(state, isCoolingDevice, showIstSollLabels);
+        for (const entry of temperatureEntries) {
+            badges.push(entry);
+        }
+
+        const uniqueBadges = [...new Set(badges.filter((item) => !!this.sanitizeDisplayText(item, "")))];
+        return uniqueBadges.slice(0, 4);
+    },
+
+    extractCooktopDetailBadges: function (state) {
+        const badges = [];
+        const zoneBadges = this.extractCooktopZoneBadges(state);
+        const timerBadges = this.extractCooktopTimerBadges(state);
+
+        for (const badge of zoneBadges) {
+            badges.push(badge);
+        }
+
+        for (const badge of timerBadges) {
+            badges.push(badge);
+        }
+
+        return badges;
+    },
+
+    extractCooktopZoneBadges: function (state) {
+        const containers = [state.cookingZones, state.hobZones, state.zones, state.zoneStates, state.plateStep];
+        const badges = [];
+
+        for (const container of containers) {
+            if (!container || typeof container !== "object") {
+                continue;
+            }
+
+            const entries = Array.isArray(container)
+                ? container.map((item, index) => [String(index + 1), item])
+                : Object.entries(container);
+
+            for (const [zoneKey, zoneValue] of entries) {
+                if (zoneValue === undefined || zoneValue === null) {
+                    continue;
+                }
+
+                const zoneObject = typeof zoneValue === "object"
+                    ? zoneValue
+                    : { powerLevel: zoneValue };
+
+                const zoneLabel = this.resolveCooktopZoneLabel(zoneKey, zoneObject.zone);
+                const levelValue = this.extractNumericLike(zoneObject.powerLevel ?? zoneObject.level ?? zoneObject.stage ?? zoneObject.intensity ?? zoneObject.value ?? zoneObject.value_raw);
+                const tempValue = this.normalizeTemperatureValue(zoneObject.temperature ?? zoneObject.targetTemperature ?? zoneObject.temp);
+                const tempUnit = this.normalizeTemperatureUnit(zoneObject.unit);
+                const zoneActive = this.valueToBoolean(zoneObject.active ?? zoneObject.on ?? zoneObject.isOn ?? levelValue);
+                const details = [];
+
+                if (typeof levelValue === "number" && levelValue > 0) {
+                    details.push("Stufe " + String(levelValue));
+                }
+
+                if (tempValue && tempValue.text) {
+                    const unit = tempUnit || (tempValue.numericLike ? "°C" : "");
+                    details.push(unit ? tempValue.text + " " + unit : tempValue.text);
+                }
+
+                if (details.length === 0 && zoneActive) {
+                    details.push("an");
+                }
+
+                if (details.length === 0) {
+                    continue;
+                }
+
+                badges.push(zoneLabel + " " + details.join(" · "));
+            }
+        }
+
+        return badges.slice(0, 3);
+    },
+
+    extractCooktopTimerBadges: function (state) {
+        const containers = [state.timers, state.timer, state.zoneTimers, state.cookingZoneTimers, state.plateTimer];
+        const badges = [];
+
+        for (const container of containers) {
+            if (!container || typeof container !== "object") {
+                continue;
+            }
+
+            const entries = Array.isArray(container)
+                ? container.map((item, index) => [String(index + 1), item])
+                : Object.entries(container);
+
+            for (const [timerKey, timerValue] of entries) {
+                const durationText = this.extractTimerDuration(timerValue);
+                if (!durationText || durationText === "00:00") {
+                    continue;
+                }
+
+                const zoneLabel = this.resolveCooktopZoneLabel(timerKey, timerValue && timerValue.zone);
+                badges.push(zoneLabel + " Timer " + durationText);
+            }
+        }
+
+        return badges.slice(0, 2);
+    },
+
+    extractTimerDuration: function (value) {
+        if (Array.isArray(value) && value.length >= 2) {
+            return this.formatRemainingTime(value);
+        }
+
+        if (typeof value === "number") {
+            if (value <= 0) {
+                return "";
+            }
+            const minutes = Math.floor(value);
+            const hoursPart = Math.floor(minutes / 60);
+            const minutesPart = minutes % 60;
+            return String(hoursPart).padStart(2, "0") + ":" + String(minutesPart).padStart(2, "0");
+        }
+
+        if (!value || typeof value !== "object") {
+            return "";
+        }
+
+        const candidates = [value.remainingTime, value.time, value.timeLeft, value.duration, value.value, value.value_raw];
+        for (const candidate of candidates) {
+            const parsed = this.extractTimerDuration(candidate);
+            if (parsed) {
+                return parsed;
+            }
+        }
+
+        return "";
+    },
+
+    resolveCooktopZoneLabel: function (key, zoneRaw) {
+        const zoneNumber = this.extractNumericLike(zoneRaw);
+        if (typeof zoneNumber === "number" && zoneNumber > 0) {
+            return "Zone " + String(zoneNumber);
+        }
+
+        const normalizedKey = String(key || "").toLowerCase();
+        const keyNumberMatch = normalizedKey.match(/\d+/);
+        if (keyNumberMatch) {
+            return "Zone " + keyNumberMatch[0];
+        }
+
+        return "Zone";
+    },
+
+    extractNumericLike: function (value) {
+        if (typeof value === "number" && Number.isFinite(value)) {
+            return value;
+        }
+
+        if (typeof value === "string") {
+            const parsed = Number(value.replace(",", "."));
+            return Number.isFinite(parsed) ? parsed : null;
+        }
+
+        if (!value || typeof value !== "object") {
+            return null;
+        }
+
+        if (value.value !== undefined) {
+            return this.extractNumericLike(value.value);
+        }
+
+        if (value.value_raw !== undefined) {
+            return this.extractNumericLike(value.value_raw);
+        }
+
+        return null;
+    },
+
+    extractTemperatureEntries: function (state, preferCoolingLabels, showIstSollLabels) {
+        const zoneMap = new Map();
+        const sources = [
+            { key: "temperature", slot: "actual" },
+            { key: "targetTemperature", slot: "target" },
+            { key: "coreTemperature", slot: "core" }
+        ];
+
+        for (const source of sources) {
+            const sourceValue = state && state[source.key] !== undefined ? state[source.key] : null;
+            if (!sourceValue || typeof sourceValue !== "object") {
+                continue;
+            }
+
+            const sourceEntries = Array.isArray(sourceValue)
+                ? sourceValue.map((item, index) => [String(index + 1), item])
+                : Object.entries(sourceValue);
+
+            for (const [entryKey, item] of sourceEntries) {
+                if (!item || typeof item !== "object") {
+                    continue;
+                }
+
+                const valueCandidate = item.value !== undefined ? item.value : item.value_raw;
+                const normalized = this.normalizeTemperatureValue(valueCandidate);
+                if (!normalized.text) {
+                    continue;
+                }
+
+                const zoneLabel = this.resolveTemperatureZoneLabel(entryKey, item.zone, preferCoolingLabels);
+                if (preferCoolingLabels && this.isPlaceholderCoolingZoneValue(zoneLabel, normalized.text)) {
+                    continue;
+                }
+
+                const mapKey = this.sanitizeDisplayText(zoneLabel, "") || "_default";
+                const current = zoneMap.get(mapKey) || {
+                    zoneLabel: this.sanitizeDisplayText(zoneLabel, ""),
+                    actual: "",
+                    target: "",
+                    core: "",
+                    unit: ""
+                };
+
+                current[source.slot] = normalized.text;
+
+                const unit = this.normalizeTemperatureUnit(item.unit);
+                if (unit) {
+                    current.unit = unit;
+                } else if (!current.unit && normalized.numericLike) {
+                    current.unit = "°C";
+                }
+
+                zoneMap.set(mapKey, current);
+            }
+        }
+
+        const entries = [];
+
+        for (const zoneData of zoneMap.values()) {
+            const mainValue = zoneData.actual && zoneData.target
+                ? zoneData.actual + "/" + zoneData.target
+                : (zoneData.actual || zoneData.target || zoneData.core);
+
+            if (!mainValue) {
+                continue;
+            }
+
+            const zoneText = this.sanitizeDisplayText(zoneData.zoneLabel, "");
+            const unitSuffix = zoneData.unit ? " " + zoneData.unit : "";
+            const mainText = this.sanitizeDisplayText(mainValue + unitSuffix, "");
+
+            if (!mainText) {
+                continue;
+            }
+
+            let entryText = zoneText ? zoneText + " " + mainText : mainText;
+
+            if (showIstSollLabels && !zoneText) {
+                if (zoneData.actual && zoneData.target) {
+                    entryText = "Ist/Soll " + zoneData.actual + "/" + zoneData.target + unitSuffix;
+                } else if (zoneData.actual) {
+                    entryText = "Ist " + zoneData.actual + unitSuffix;
+                } else if (zoneData.target) {
+                    entryText = "Soll " + zoneData.target + unitSuffix;
+                } else if (zoneData.core) {
+                    entryText = "Kern " + zoneData.core + unitSuffix;
+                }
+            }
+
+            if (zoneData.core && zoneData.core !== mainValue && zoneData.actual && zoneData.target) {
+                entries.push(entryText + " · Kern " + zoneData.core + unitSuffix);
+                continue;
+            }
+
+            entries.push(entryText);
+        }
+
+        return entries;
+    },
+
+    normalizeTemperatureValue: function (valueCandidate) {
+        if (Array.isArray(valueCandidate)) {
+            const values = valueCandidate
+                .map((entry) => this.normalizeSingleTemperatureValue(entry))
+                .filter((entry) => !!entry.text);
+
+            return {
+                text: values.map((entry) => entry.text).join("/"),
+                numericLike: values.length > 0 && values.every((entry) => entry.numericLike)
+            };
+        }
+
+        return this.normalizeSingleTemperatureValue(valueCandidate);
+    },
+
+    normalizeSingleTemperatureValue: function (valueCandidate) {
+        if (valueCandidate === undefined || valueCandidate === null) {
+            return { text: "", numericLike: false };
+        }
+
+        if (typeof valueCandidate === "number") {
+            if (this.isInvalidTemperatureRawValue(valueCandidate)) {
+                return { text: "", numericLike: false };
+            }
+
+            return {
+                text: this.formatTemperatureNumber(valueCandidate),
+                numericLike: true
+            };
+        }
+
+        if (typeof valueCandidate === "string") {
+            const normalizedString = this.sanitizeDisplayText(valueCandidate, "");
+            if (!normalizedString) {
+                return { text: "", numericLike: false };
+            }
+
+            const numericPattern = /^-?\d+(?:[\.,]\d+)?$/;
+            if (numericPattern.test(normalizedString)) {
+                const parsed = Number(normalizedString.replace(",", "."));
+                if (!Number.isNaN(parsed)) {
+                    if (this.isInvalidTemperatureRawValue(parsed)) {
+                        return { text: "", numericLike: false };
+                    }
+
+                    return {
+                        text: this.formatTemperatureNumber(parsed),
+                        numericLike: true
+                    };
+                }
+            }
+
+            return { text: normalizedString, numericLike: false };
+        }
+
+        return { text: "", numericLike: false };
+    },
+
+    isInvalidTemperatureRawValue: function (value) {
+        const num = Number(value);
+        if (Number.isNaN(num)) {
+            return false;
+        }
+
+        // Common Miele placeholder/sentinel values for unavailable temperatures.
+        return num === -32768 || num === 32767;
+    },
+
+    formatTemperatureNumber: function (rawValue) {
+        let value = Number(rawValue);
+
+        if (Number.isNaN(value)) {
+            return "";
+        }
+
+        // Miele sends many temperature values in centi-degrees (e.g. 400 => 4.00 °C).
+        if (Math.abs(value) >= 100) {
+            value = value / 100;
+        }
+
+        const rounded = Math.round(value * 10) / 10;
+        const text = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+        return text.replace(".", ",");
+    },
+
+    isPlaceholderCoolingZoneValue: function (zoneLabel, valueText) {
+        const zone = this.sanitizeDisplayText(zoneLabel, "").toLowerCase();
+        const zoneNumberMatch = zone.match(/^zone\s+(\d+)$/);
+        const zoneNumber = zoneNumberMatch ? Number(zoneNumberMatch[1]) : null;
+        const isSecondaryZone = zone.includes("gefrier")
+            || zone.includes("perfectfresh")
+            || (typeof zoneNumber === "number" && !Number.isNaN(zoneNumber) && zoneNumber >= 2);
+
+        if (!isSecondaryZone) {
+            return false;
+        }
+
+        const compactValue = String(valueText || "")
+            .replace(/\s+/g, "")
+            .replace(/,/g, ".");
+
+        return /^-?0(?:\.0+)?(?:\/-?0(?:\.0+)?)?$/.test(compactValue);
+    },
+
+    normalizeTemperatureUnit: function (unitValue) {
+        const normalizedUnit = this.sanitizeDisplayText(unitValue, "").toLowerCase();
+
+        if (!normalizedUnit) {
+            return "";
+        }
+
+        if (normalizedUnit === "c" || normalizedUnit === "°c" || normalizedUnit === "celsius" || normalizedUnit === "celcius") {
+            return "°C";
+        }
+
+        return this.sanitizeDisplayText(unitValue, "");
+    },
+
+    resolveTemperatureZoneLabel: function (key, zoneRaw, preferCoolingLabels) {
+        const parsedZone = Number(zoneRaw);
+        const zoneMap = {
+            1: "Kühlteil",
+            2: "Gefrierteil",
+            3: "PerfectFresh",
+            4: "Zone 4"
+        };
+
+        if (!Number.isNaN(parsedZone) && zoneMap[parsedZone]) {
+            return zoneMap[parsedZone];
+        }
+
+        const normalizedKey = String(key || "").toLowerCase();
+
+        if (preferCoolingLabels && /^\d+$/.test(normalizedKey)) {
+            const indexAsZone = Number(normalizedKey);
+            if (!Number.isNaN(indexAsZone) && zoneMap[indexAsZone]) {
+                return zoneMap[indexAsZone];
+            }
+        }
+
+        if (!preferCoolingLabels && /^\d+$/.test(normalizedKey)) {
+            return "";
+        }
+
+        if (normalizedKey.includes("perfectfresh") || normalizedKey.includes("masterfresh") || normalizedKey.includes("dailyfresh")) {
+            return "PerfectFresh";
+        }
+
+        if (normalizedKey.includes("freez") || normalizedKey.includes("gefrier")) {
+            return "Gefrierteil";
+        }
+        if (normalizedKey.includes("cool") || normalizedKey.includes("fridge") || normalizedKey.includes("kuehl") || normalizedKey.includes("kühl")) {
+            return "Kühlteil";
+        }
+
+        if (/^\d+$/.test(normalizedKey)) {
+            return "Zone " + normalizedKey;
+        }
+
+        if (!normalizedKey) {
+            return "";
+        }
+
+        return normalizedKey.charAt(0).toUpperCase() + normalizedKey.slice(1);
     },
 
     loadAvailableTypeIcons: function () {
@@ -545,15 +1110,46 @@ module.exports = NodeHelper.create({
     },
 
     extractDoorOpen: function (doorState, doorLabel) {
+        if (typeof doorState === "boolean") {
+            return doorState;
+        }
+
+        if (typeof doorState === "number") {
+            if (doorState === 0) {
+                return false;
+            }
+            if (doorState === 1) {
+                return true;
+            }
+        }
+
         if (doorState && doorState.value_raw !== undefined) {
             const raw = Number(doorState.value_raw);
             if (!Number.isNaN(raw)) {
+                if (raw === 0) {
+                    return false;
+                }
                 if (raw === 1) {
                     return false;
                 }
                 if (raw === 2) {
                     return true;
                 }
+            }
+        }
+
+        if (doorState && doorState.value !== undefined) {
+            const valueDoor = this.valueToBoolean(doorState.value);
+            if (valueDoor === true || valueDoor === false) {
+                return valueDoor;
+            }
+        }
+
+        if (doorState && doorState.value_localized !== undefined) {
+            const localizedDoor = this.localizedValue(doorState.value_localized);
+            const localizedGuess = this.extractDoorOpen(null, localizedDoor);
+            if (localizedGuess === true || localizedGuess === false) {
+                return localizedGuess;
             }
         }
 
@@ -568,12 +1164,70 @@ module.exports = NodeHelper.create({
         return null;
     },
 
-    isDeviceOn: function (statusText) {
+    isDeviceOn: function (statusText, statusRaw, typeRaw) {
+        if (typeof statusRaw === "number") {
+            if (statusRaw === 2 && this.isReadyStatePoweredType(typeRaw)) {
+                return true;
+            }
+
+            const offStates = new Set([1, 2, 3, 15]);
+            return !offStates.has(statusRaw);
+        }
+
         const value = String(statusText || "").toLowerCase();
+        if ((value.includes("bereit") || value.includes("standby")) && this.isReadyStatePoweredType(typeRaw)) {
+            return true;
+        }
+
         if (value.includes("aus") || value.includes("off") || value.includes("idle") || value.includes("bereit")) {
             return false;
         }
         return true;
+    },
+
+    isReadyStatePoweredType: function (typeRaw) {
+        const poweredReadyTypes = new Set([
+            1, 2, 7, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24, 25, 27, 31, 32, 33, 34, 45, 67
+        ]);
+        const typeNumber = Number(typeRaw);
+
+        if (Number.isNaN(typeNumber)) {
+            return false;
+        }
+
+        return poweredReadyTypes.has(typeNumber);
+    },
+
+    isDeviceActive: function (statusText, programText, remainingMinutes, statusRaw) {
+        const runningRawStates = new Set([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        if (typeof statusRaw === "number" && runningRawStates.has(statusRaw)) {
+            return true;
+        }
+
+        const normalizedStatus = String(statusText || "").toLowerCase();
+        if (normalizedStatus.includes("running") || normalizedStatus.includes("laeuft") || normalizedStatus.includes("läuft") || normalizedStatus.includes("aktiv") || normalizedStatus.includes("betrieb")) {
+            return true;
+        }
+
+        if (typeof remainingMinutes === "number" && remainingMinutes > 0) {
+            return true;
+        }
+
+        const normalizedProgram = String(programText || "").trim().toLowerCase();
+        if (normalizedProgram && normalizedProgram !== "-" && normalizedProgram !== "none") {
+            return true;
+        }
+
+        return false;
+    },
+
+    isProgramFinished: function (programText) {
+        const value = String(programText || "").trim().toLowerCase();
+        if (!value) {
+            return false;
+        }
+
+        return value.includes("vorgang beendet") || value.includes("beendet") || value.includes("finished") || value.includes("complete");
     },
 
     localizedValue: function (value) {
@@ -598,12 +1252,24 @@ module.exports = NodeHelper.create({
             return "";
         }
 
-        const keys = Object.keys(tempObj);
-        for (const key of keys) {
-            const item = tempObj[key];
-            if (item && item.value !== undefined && item.value !== null) {
-                return String(item.value) + " " + (item.unit || "");
+        const entries = Array.isArray(tempObj)
+            ? tempObj.map((item, index) => [String(index + 1), item])
+            : Object.entries(tempObj);
+
+        for (const [, item] of entries) {
+            if (!item || typeof item !== "object") {
+                continue;
             }
+
+            const valueCandidate = item.value !== undefined ? item.value : item.value_raw;
+            const normalized = this.normalizeTemperatureValue(valueCandidate);
+            if (!normalized.text) {
+                continue;
+            }
+
+            const unit = this.normalizeTemperatureUnit(item.unit);
+            const unitSuffix = unit ? " " + unit : (normalized.numericLike ? " °C" : "");
+            return this.sanitizeDisplayText(normalized.text + unitSuffix, "");
         }
 
         return "";
@@ -628,9 +1294,16 @@ module.exports = NodeHelper.create({
         return String(hours).padStart(2, "0") + ":" + String(minutes).padStart(2, "0");
     },
 
-    statusClassFromText: function (statusText, hasFailure, isOn) {
+    statusClassFromText: function (statusText, hasFailure, isOn, statusRaw) {
         if (hasFailure) {
             return "error";
+        }
+
+        if (typeof statusRaw === "number") {
+            const runningRawStates = new Set([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+            if (runningRawStates.has(statusRaw)) {
+                return "running";
+            }
         }
 
         const value = String(statusText || "").toLowerCase();

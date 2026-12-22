@@ -141,8 +141,11 @@ Module.register("MMM-MieleAtHome", {
             ...device,
             supportsEnabledText: enabledSupports.length > 0 ? enabledSupports.join(", ") : "keine",
             debugTypeRaw: (device && device.typeRaw !== undefined && device.typeRaw !== null) ? String(device.typeRaw) : "-",
+            debugStatusRaw: (device && device.statusRaw !== undefined && device.statusRaw !== null) ? String(device.statusRaw) : "-",
             debugRemainingRaw: (device && device.remainingMinutes !== null && device.remainingMinutes !== undefined) ? String(device.remainingMinutes) : "-",
-            debugElapsedRaw: (device && device.elapsedMinutes !== null && device.elapsedMinutes !== undefined) ? String(device.elapsedMinutes) : "-"
+            debugElapsedRaw: (device && device.elapsedMinutes !== null && device.elapsedMinutes !== undefined) ? String(device.elapsedMinutes) : "-",
+            hasErrorCard: !!(device && (device.hasFailure || device.statusClass === "error")),
+            hasFinishedCard: !!(device && device.isProgramFinished)
         };
     },
 
@@ -150,6 +153,9 @@ Module.register("MMM-MieleAtHome", {
         if (!device) {
             return false;
         }
+
+        const doorLabelText = String(device.doorLabel || "").toLowerCase();
+        const doorLooksOpenByLabel = doorLabelText.includes("offen") || doorLabelText.includes("open");
 
         if (Array.isArray(this.config.ignoreDevices) && this.config.ignoreDevices.includes(device.id)) {
             return false;
@@ -159,11 +165,11 @@ Module.register("MMM-MieleAtHome", {
             return true;
         }
 
-        if (device.statusClass === "running" || device.isOn) {
+        if (device.statusClass === "running" || device.isActive || device.isOn) {
             return true;
         }
 
-        if (this.config.showDeviceIfDoorIsOpen && device.doorOpen === true) {
+        if (this.config.showDeviceIfDoorIsOpen && (device.doorOpen === true || doorLooksOpenByLabel)) {
             return true;
         }
 

@@ -48,6 +48,42 @@
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
 }
 
+.MMM-MieleAtHome .deviceCard.deviceCard-error {
+  border-color: rgba(255, 95, 95, 0.72);
+  background: linear-gradient(145deg, rgba(130, 28, 28, 0.44), rgba(70, 8, 8, 0.2));
+  animation: mieleErrorBreathing 2.2s ease-in-out infinite;
+}
+
+.MMM-MieleAtHome .deviceCard.deviceCard-finished {
+  border-color: rgba(124, 255, 138, 0.86);
+  background: linear-gradient(145deg, rgba(32, 120, 52, 0.48), rgba(10, 60, 24, 0.22));
+  animation: mieleFinishedBreathing 1.6s ease-in-out infinite;
+}
+
+@keyframes mieleErrorBreathing {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 71, 71, 0.16), 0 8px 20px rgba(0, 0, 0, 0.25);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(255, 71, 71, 0.06), 0 0 22px rgba(255, 71, 71, 0.28), 0 12px 28px rgba(0, 0, 0, 0.3);
+    transform: scale(1.008);
+  }
+}
+
+@keyframes mieleFinishedBreathing {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(72, 255, 123, 0.2), 0 10px 24px rgba(0, 0, 0, 0.28);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 11px rgba(72, 255, 123, 0.08), 0 0 26px rgba(72, 255, 123, 0.36), 0 14px 32px rgba(0, 0, 0, 0.34);
+    transform: scale(1.012);
+  }
+}
+
 .MMM-MieleAtHome .deviceCardIconWrap {
   width: 58px;
   height: 58px;
@@ -74,6 +110,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.MMM-MieleAtHome .deviceTopStatusGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .MMM-MieleAtHome .deviceName {
@@ -158,14 +201,41 @@
   background: rgba(255, 255, 255, 0.08);
 }
 
+.MMM-MieleAtHome .deviceIndicator.deviceIndicator-topPower {
+  padding: 2px 6px;
+  font-size: 10px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
 .MMM-MieleAtHome .deviceIndicator img {
   width: 12px;
   height: 12px;
 }
 
+.MMM-MieleAtHome .deviceIndicator .doorIconNeutral {
+  opacity: 0.46;
+  filter: grayscale(1);
+}
+
 .MMM-MieleAtHome .deviceIndicator.warn {
   background: rgba(255, 166, 0, 0.2);
   color: #ffd9a1;
+}
+
+.MMM-MieleAtHome .deviceIndicator.warn.doorOpenPulse {
+  animation: doorBadgeBreathing 2s ease-in-out infinite;
+}
+
+@keyframes doorBadgeBreathing {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 166, 0, 0.12);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(255, 166, 0, 0.05), 0 0 12px rgba(255, 166, 0, 0.24);
+    transform: scale(1.035);
+  }
 }
 
 .MMM-MieleAtHome .deviceIndicator.danger {
@@ -208,10 +278,17 @@
 .MMM-MieleAtHome .deviceAuxRow {
   margin-top: 8px;
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 11px;
   color: rgba(255, 255, 255, 0.8);
+}
+
+.MMM-MieleAtHome .deviceAuxBadge {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  padding: 2px 7px;
+  background: rgba(255, 255, 255, 0.07);
 }
 
 .MMM-MieleAtHome .deviceDebugBlock {

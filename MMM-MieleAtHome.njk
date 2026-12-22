@@ -16,7 +16,7 @@
   {% elif devices and devices.length > 0 %}
   <div class="devicesList">
     {% for device in devices %}
-    <article class="deviceCard">
+    <article class="deviceCard{% if device.hasErrorCard %} deviceCard-error{% elif device.hasFinishedCard %} deviceCard-finished{% endif %}">
       {% if showDeviceIcon %}
       <div class="deviceCardIconWrap">
         <img class="deviceCardIcon" src="{{ device.iconPath }}" alt="{{ device.type }}" onerror="this.onerror=null;this.src='/modules/MMM-MieleAtHome/Icons/Icon_000.png';" />
@@ -26,7 +26,13 @@
       <div class="deviceCardContent">
         <div class="deviceTopRow">
           <div class="deviceName">{{ device.name }}</div>
-          <span class="deviceStatusPill status-{{ device.statusClass }}">{{ device.status }}</span>
+          <div class="deviceTopStatusGroup">
+            <span class="deviceIndicator deviceIndicator-topPower">
+              <img src="{{ statusIcons.power }}" alt="Power" />
+              <span>{{ "An" if device.isOn else "Aus" }}</span>
+            </span>
+            <span class="deviceStatusPill status-{{ device.statusClass }}">{{ device.status }}</span>
+          </div>
         </div>
 
         <div class="deviceMetaRow">
@@ -39,30 +45,34 @@
         </div>
 
         <div class="deviceIndicatorsRow">
-          <span class="deviceIndicator">
-            <img src="{{ statusIcons.power }}" alt="Power" />
-            <span>{{ "An" if device.isOn else "Aus" }}</span>
-          </span>
-
-          {% if device.supports and device.supports.signalDoor and device.doorOpen is not none %}
-          <span class="deviceIndicator {{ 'warn' if device.doorOpen else '' }}">
+          {% set rawDoorLabel = (device.doorLabel or '') | trim %}
+          {% set rawDoorLabelLower = rawDoorLabel | lower %}
+          {% set safeDoorLabel = '' if rawDoorLabelLower == 'undefined' or rawDoorLabelLower == 'null' or rawDoorLabelLower == 'nan' else rawDoorLabel %}
+          {% set hasDoorCapability = device.supports and device.supports.signalDoor %}
+          {% if hasDoorCapability or device.doorOpen is not none or safeDoorLabel %}
+          {% set doorLabelLower = safeDoorLabel | lower %}
+          {% set isDoorOpenLike = (device.doorOpen == true) or ('offen' in doorLabelLower) or ('open' in doorLabelLower) %}
+          {% set doorStateText = 'Offen' if isDoorOpenLike else 'Geschlossen' %}
+          <span class="deviceIndicator {{ 'warn doorOpenPulse' if isDoorOpenLike else '' }}">
             {% if device.doorOpen %}
             <img src="{{ statusIcons.doorOpen }}" alt="Door" />
-            {% else %}
+              {% elif device.doorOpen == false %}
             <i class="fa fa-check-circle" aria-hidden="true"></i>
+            {% else %}
+            <img class="doorIconNeutral" src="{{ statusIcons.doorOpen }}" alt="Door" />
             {% endif %}
-            <span>{{ device.doorLabel if device.doorLabel else ('Offen' if device.doorOpen else 'Geschlossen') }}</span>
+            <span>{{ doorStateText }}</span>
           </span>
           {% endif %}
 
-          {% if device.supports and device.supports.signalFailure and device.hasFailure %}
+          {% if device.hasFailure %}
           <span class="deviceIndicator danger">
             <img src="{{ statusIcons.failure }}" alt="Failure" />
             <span>Fehler</span>
           </span>
           {% endif %}
 
-          {% if device.supports and device.supports.signalInfo and device.hasInfo %}
+          {% if device.hasInfo %}
           <span class="deviceIndicator info">
             <img src="{{ statusIcons.info }}" alt="Info" />
             <span>Info</span>
@@ -80,16 +90,25 @@
             <div class="deviceProgressFill" style="width: {{ device.progressPercent }}%;"></div>
           </div>
         </div>
+        {% endif %}
+
+        {% if device.detailBadges and device.detailBadges.length > 0 %}
+        <div class="deviceAuxRow">
+          {% for detailBadge in device.detailBadges %}
+          <span class="deviceAuxBadge">{{ detailBadge }}</span>
+          {% endfor %}
+        </div>
         {% elif device.supports and device.supports.remainingTime and device.remainingTime %}
         <div class="deviceAuxRow">
-          {% if device.remainingTime %}<span>Restzeit {{ device.remainingTime }}</span>{% endif %}
-          {% if device.supports and device.supports.targetTemperature and device.targetTemperature %}<span>Soll {{ device.targetTemperature }}</span>{% endif %}
+          {% if device.remainingTime %}<span class="deviceAuxBadge">Restzeit {{ device.remainingTime }}</span>{% endif %}
+          {% if device.supports and device.supports.targetTemperature and device.targetTemperature %}<span class="deviceAuxBadge">Soll {{ device.targetTemperature }}</span>{% endif %}
         </div>
         {% endif %}
 
         {% if capabilityDebug %}
         <div class="deviceDebugBlock">
           <div><strong>Debug</strong> Typ-ID: {{ device.debugTypeRaw }}</div>
+          <div>Status Raw: {{ device.debugStatusRaw }}</div>
           <div>Supports: {{ device.supportsEnabledText }}</div>
           <div>Raw Minuten: elapsed={{ device.debugElapsedRaw }}, remaining={{ device.debugRemainingRaw }}</div>
           <div>Statusklasse: {{ device.statusClass }}</div>

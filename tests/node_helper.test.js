@@ -88,6 +88,43 @@ test("status text is used when there is no status code", () => {
     }
 });
 
+test("a missing status code is not treated as code 0", () => {
+    createHelper(LEGACY);
+    const [device] = helper.normalizeDevices(washer({ value_localized: "Aus" }));
+    assert.equal(device.statusRaw, null);
+    assert.equal(device.isActive, false);
+});
+
+test("idle appliances are neither on nor active", () => {
+    createHelper(LEGACY);
+    const [device] = helper.normalizeDevices(washer({ value_raw: 10, value_localized: "x" }));
+    assert.deepEqual([device.isOn, device.isActive, device.statusClass], [false, false, "idle"]);
+});
+
+test("the cooktop shows zones and timers but no door", () => {
+    createHelper(LEGACY);
+    const [device] = helper.normalizeDevices({
+        1: {
+            ident: { type: { value_raw: 27, value_localized: "Kochfeld" } },
+            state: { status: { value_raw: 5, value_localized: "In Betrieb" }, plateStep: [{ value_raw: 0 }, { value_raw: 7 }], timers: [[0, 0], [0, 12]], doorState: { value_raw: 1 } }
+        }
+    });
+    assert.deepEqual(device.detailBadges, ["Zone 2 Stufe 7", "Zone 2 Timer 00:12"]);
+    assert.equal(device.supports.signalDoor, false);
+    assert.equal(device.statusClass, "running");
+});
+
+test("a finished program and an open door are recognised", () => {
+    createHelper(LEGACY);
+    const [device] = helper.normalizeDevices({
+        1: {
+            ident: { type: { value_raw: 1 } },
+            state: { status: { value_raw: 7 }, programPhase: { value_raw: 1, value_localized: "Vorgang beendet" }, signalDoor: true, doorState: { value_raw: 2, value_localized: "offen" } }
+        }
+    });
+    assert.deepEqual([device.isProgramFinished, device.isActive, device.doorOpen], [true, true, true]);
+});
+
 test("legacy: a rejected refresh token leads to a password login", async () => {
     createHelper(LEGACY, EXPIRED);
     helper.refreshLegacyAccessToken = async () => { throw failure("isRejected"); };
